@@ -1,0 +1,218 @@
+from keras.models import load_model
+from keras.layers import DepthwiseConv2D
+from keras.utils import CustomObjectScope
+
+import numpy as np
+import cv2
+import winsound
+from datetime import datetime
+import serial
+import time
+
+# ==============================
+# 🔌 CONFIG ESP32
+# ==============================
+PUERTO = 'COM3'
+BAUDIOS = 115200
+
+try:
+    print("Conectando al ESP32...")
+    esp32 = serial.Serial(PUERTO, BAUDIOS, timeout=1)
+    time.sleep(2)
+    print("ESP32 conectado ✔")
+except Exception as e:
+    print(f"❌ Error ESP32: {e}")
+    esp32 = None
+
+
+def foco_esp32(estado):
+    if esp32 is None:
+        return
+    try:
+        if estado:
+            esp32.write(b'1')
+        else:
+            esp32.write(b'0')
+    except:
+        print("Error enviando señal al ESP32")
+
+
+# ==============================
+# 🔧 MODELO
+# ==============================
+class CustomDepthwiseConv2D(DepthwiseConv2D):
+    def __init__(self, *args, **kwargs):
+        kwargs.pop('groups', None)
+        super().__init__(*args, **kwargs)
+
+try:
+    with CustomObjectScope({'DepthwiseConv2D': CustomDepthwiseConv2D}):
+        model = load_model("keras_Model.h5", compile=False)
+except Exception as e:
+    print(f"Error al cargar modelo: {e}")
+    exit()
+
+class_names = ['fondo', 'celular', 'lentes']
+
+product_prices = {
+    "fondo": 0.00,
+    "celular": 300.00,
+    "lentes": 40.00,
+}
+
+IVA_PORCENTAJE = 0.15
+
+# ==============================
+# 📊 VARIABLES
+# ==============================
+detected_products = {}
+last_detected = None
+temp_detection = {}
+
+threshold_confidence = 0.98
+confirmation_frames = 3
+frame_skip = 5
+frame_count = 0
+
+
+# ==============================
+# 🧾 FACTURA
+# ==============================
+def generar_imagen_factura(productos, es_final=False):
+    ancho, alto = 400, 650
+    ticket = np.ones((alto, ancho, 3), dtype=np.uint8) * 245
+    f = cv2.FONT_HERSHEY_SIMPLEX
+
+    cv2.putText(ticket, "MARKET AI - ECUADOR", (70, 40), f, 0.7, (0,0,0), 2)
+    cv2.putText(ticket, "RUC: 1790000000001", (110, 65), f, 0.4, (50,50,50), 1)
+    fecha = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cv2.putText(ticket, fecha, (90, 85), f, 0.4, (50,50,50), 1)
+
+    cv2.putText(ticket, "- " * 25, (10, 110), f, 0.5, (0,0,0), 1)
+
+    y = 150
+    subtotal = 0
+
+    cv2.putText(ticket, "CANT  PRODUCTO          TOTAL", (20, 130), f, 0.4, (0,0,0), 1)
+
+    for name, data in productos.items():
+        item_t = data['price'] * data['quantity']
+        subtotal += item_t
+
+        txt_prod = f"{data['quantity']}x   {name[:15]}"
+        txt_precio = f"${item_t:>6.2f}"
+
+        cv2.putText(ticket, txt_prod, (20, y), f, 0.5, (0,0,0), 1)
+        cv2.putText(ticket, txt_precio, (300, y), f, 0.5, (0,0,0), 1)
+        y += 30
+
+    iva = subtotal * IVA_PORCENTAJE
+    total = subtotal + iva
+
+    y_pie = alto - 150
+    cv2.putText(ticket, "- " * 25, (10, y_pie), f, 0.5, (0,0,0), 1)
+
+    cv2.putText(ticket, f"SUBTOTAL:    ${subtotal:>7.2f}", (180, y_pie + 30), f, 0.5, (0,0,0), 1)
+    cv2.putText(ticket, f"IVA 15%:     ${iva:>7.2f}", (180, y_pie + 55), f, 0.5, (0,0,0), 1)
+    cv2.putText(ticket, f"TOTAL:       ${total:>7.2f}", (110, y_pie + 90), f, 0.8, (0,0,0), 2)
+
+    if es_final:
+        cv2.putText(ticket, "*** GRACIAS POR SU COMPRA ***", (60, alto - 20), f, 0.5, (0,150,0), 1)
+
+    return ticket
+
+
+# ==============================
+# 📷 CÁMARA
+# ==============================
+camera = cv2.VideoCapture(0)
+
+print("SISTEMA INICIADO")
+print("ESC para salir")
+print("S para imprimir factura")
+
+while True:
+    ret, image = camera.read()
+    if not ret:
+        break
+
+    frame_count += 1
+
+    if frame_count % frame_skip == 0:
+
+        img_p = cv2.resize(image, (224, 224))
+        img_p = (np.asarray(img_p, dtype=np.float32).reshape(1, 224, 224, 3) / 127.5) - 1
+
+        pred = model.predict(img_p, verbose=0)
+        idx = np.argmax(pred)
+
+        if pred[0][idx] >= threshold_confidence:
+            name = class_names[idx]
+            temp_detection[name] = temp_detection.get(name, 0) + 1
+
+            if temp_detection[name] >= confirmation_frames and name != last_detected:
+                last_detected = name
+
+                winsound.Beep(2500, 150)
+
+                # 🔥 ENCENDER FOCO
+                foco_esp32(True)
+
+                if name not in detected_products:
+                    detected_products[name] = {
+                        'price': product_prices.get(name, 0.0),
+                        'quantity': 1
+                    }
+                else:
+                    detected_products[name]['quantity'] += 1
+
+                cv2.imshow("Carrito Actual", generar_imagen_factura(detected_products))
+        else:
+            temp_detection = {}
+            last_detected = None
+
+            # 🌙 APAGAR FOCO
+            foco_esp32(False)
+
+    # GUI
+    cv2.rectangle(image, (0, 0), (420, 40), (0,0,0), -1)
+    cv2.putText(image, "TECLA 'S' = FACTURA | ESC = SALIR",
+                (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2)
+
+    cv2.imshow("Scanner AI", image)
+
+    key = cv2.waitKey(1)
+
+    if key == 27:
+        break
+
+    elif key == ord('s') or key == ord('S'):
+        if detected_products:
+
+            print("Generando factura final...")
+
+            factura_final = generar_imagen_factura(detected_products, es_final=True)
+
+            cv2.imwrite("factura_impresa.png", factura_final)
+
+            camera.release()
+            cv2.destroyAllWindows()
+
+            while True:
+                cv2.imshow("FACTURA FINAL", factura_final)
+                if cv2.waitKey(1) in [27, ord('q')]:
+                    break
+            break
+        else:
+            print("No hay productos en el carrito.")
+
+# ==============================
+# 🧹 CIERRE
+# ==============================
+camera.release()
+cv2.destroyAllWindows()
+
+if esp32 is not None and esp32.is_open:
+    esp32.close()
+
+print("Sistema cerrado correctamente")

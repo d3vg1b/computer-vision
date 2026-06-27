@@ -1,0 +1,42 @@
+import serial
+import time
+
+# --- CONFIGURACIÓN ---
+# Cambia 'COM3' por el puerto real de tu ESP32
+PUERTO = 'COM3'
+BAUDIOS = 115200
+
+try:
+    # 1. Abrir la conexión serial
+    print(f"Conectando al ESP32 en el puerto {PUERTO}...")
+    esp32 = serial.Serial(PUERTO, BAUDIOS, timeout=1)
+    time.sleep(2)  # Pausa necesaria para que el ESP32 se reinicie/estabilice
+    print("¡Conexión establecida con éxito!\n")
+
+    # 2. Ciclo de parpadeo (10 veces)
+    print("Iniciando secuencia de parpadeo (10 veces)...")
+    for i in range(1, 11):
+        print(f"\n--- Ciclo {i} ---")
+        
+        # Enviar encendido
+        esp32.write(b'1')
+        respuesta = esp32.readline().decode('utf-8').strip()
+        print(f"[Python -> ESP32] Enviado '1' | Respuesta: {respuesta}")
+        time.sleep(0.5)  # Mantiene el LED encendido 0.5 segundos
+
+        # Enviar apagado
+        esp32.write(b'0')
+        respuesta = esp32.readline().decode('utf-8').strip()
+        print(f"[Python -> ESP32] Enviado '0' | Respuesta: {respuesta}")
+        time.sleep(0.5)  # Mantiene el LED apagado 0.5 segundos
+
+    print("\nSecuencia finalizada con éxito.")
+
+except Exception as e:
+    print(f"\n❌ Error: {e}")
+
+finally:
+    # 3. Cerrar el puerto siempre (incluso si ocurre un error)
+    if 'esp32' in locals() and esp32.is_open:
+        esp32.close()
+        print("🔌 Puerto serial cerrado correctamente de forma segura.")
